@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Dive Alarm — Companion Web App</title>
+  <link rel="manifest" href="./manifest.json">
+  <link rel="icon" type="image/png" sizes="192x192" href="./icons/icon-192.png">
+  <link rel="apple-touch-icon" href="./icons/icon-192.png">
+  <link rel="stylesheet" href="./css/style.css">
+  <meta name="theme-color" content="#0284c7">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+</head>
+<body>
+
+  <header>
+    <div class="brand">
+      <svg class="brand-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="10"/>
+        <path d="M8 12a4 4 0 0 1 8 0"/>
+        <circle cx="12" cy="12" r="1" fill="currentColor"/>
+      </svg>
+      <h1>Dive Alarm C3</h1>
+    </div>
+    <div class="header-actions">
+      <button id="btnInstallApp" class="btn btn-secondary btn-sm" style="display: none;">Install App</button>
+      <span id="connBadge" class="badge badge-disconnected">Disconnected</span>
+      <button id="btnConnect" class="btn btn-primary btn-sm">Connect Device</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Quick Telemetry & Battery Banner -->
+    <section class="card">
+      <div class="card-title">
+        <span>Device Telemetry</span>
+        <button id="btnDemoMode" class="btn btn-secondary btn-sm" title="Load synthetic dive profile for UI testing">Load Demo Dive</button>
+      </div>
+      <div class="status-grid">
+        <div class="status-box">
+          <div class="status-label">State</div>
+          <div id="statusState" class="status-val">--</div>
+        </div>
+        <div class="status-box">
+          <div class="status-label">Battery Level</div>
+          <div id="statusBatPct" class="status-val">--</div>
+        </div>
+        <div class="status-box">
+          <div class="status-label">Battery Voltage</div>
+          <div id="statusBatVolt" class="status-val" style="font-size: 0.95rem;">Not connected</div>
+        </div>
+        <div class="status-box">
+          <div class="status-label">Surface Reference</div>
+          <div id="statusBaseline" class="status-val">--</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Navigation Tabs -->
+    <nav class="tabs">
+      <button class="tab-btn active" data-tab="tab-alarms">Alarms & Presets</button>
+      <button class="tab-btn" data-tab="tab-logs">Dive Logbook & Charts</button>
+      <button class="tab-btn" data-tab="tab-settings">Device Settings</button>
+      <button class="tab-btn" data-tab="tab-ota">Wireless OTA</button>
+    </nav>
+
+    <!-- TAB 1: Alarms & Presets -->
+    <section id="tab-alarms" class="tab-content active">
+      <div class="card">
+        <div class="card-title">
+          <span>Active Preset</span>
+        </div>
+        <div class="preset-selector">
+          <div class="preset-pill active" data-preset="0">Standard</div>
+          <div class="preset-pill" data-preset="1">Deep Hunt</div>
+          <div class="preset-pill" data-preset="2">Training</div>
+        </div>
+
+        <div style="margin-bottom: 14px;">
+          <label style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Preset Name</label>
+          <input type="text" id="presetNameInput" value="Standard" maxlength="15">
+        </div>
+
+        <table class="alarm-table">
+          <thead>
+            <tr>
+              <th>Target Depth</th>
+              <th>Direction</th>
+              <th>Acoustic Pattern</th>
+              <th style="text-align: center;">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="alarmTableBody">
+            <!-- Dynamically populated rows -->
+          </tbody>
+        </table>
+
+        <div style="display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-top: 10px;">
+          <button id="btnAddAlarm" class="btn btn-secondary btn-sm">+ Add Alarm</button>
+          <button id="btnSavePreset" class="btn btn-primary">Save Preset to Device</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: Dive Logbook -->
+    <section id="tab-logs" class="tab-content">
+      <div class="card">
+        <div class="card-title">
+          <span id="chartTitle">Dive Profile Visualizer</span>
+          <div style="display: flex; gap: 8px;">
+            <button id="btnExportCsv" class="btn btn-secondary btn-sm">Export CSV</button>
+            <button id="btnExportJson" class="btn btn-secondary btn-sm">Export JSON</button>
+          </div>
+        </div>
+
+        <!-- Live Point Inspection HUD on Hover/Touch -->
+        <div class="chart-cursor-hud" id="chartCursorHud">
+          <div class="hud-item"><span class="hud-label">Time:</span> <span id="hudTime" class="hud-val">--</span></div>
+          <div class="hud-item"><span class="hud-label">Depth:</span> <span id="hudDepth" class="hud-val" style="color: var(--accent-cyan);">--</span></div>
+          <div class="hud-item"><span class="hud-label">Vertical Speed (1s avg):</span> <span id="hudSpeed" class="hud-val">--</span></div>
+          <div class="hud-item"><span class="hud-label">Temp:</span> <span id="hudTemp" class="hud-val" style="color: var(--warning);">--</span></div>
+        </div>
+
+        <!-- Graph + Adjacent Stats Panel -->
+        <div class="chart-layout">
+          <div class="chart-container">
+            <canvas id="diveChart"></canvas>
+          </div>
+          <div class="dive-stats-panel" id="diveStatsPanel">
+            <div class="stat-card">
+              <div class="stat-label">Descent Time</div>
+              <div class="stat-val" id="statDescentTime">--</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Hang / Bottom Time</div>
+              <div class="stat-val" id="statHangTime">--</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Ascent Time</div>
+              <div class="stat-val" id="statAscentTime">--</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Avg Descent Speed</div>
+              <div class="stat-val" id="statDescentSpeed">--</div>
+            </div>
+            <div class="stat-card">
+              <div class="stat-label">Avg Ascent Speed</div>
+              <div class="stat-val" id="statAscentSpeed">--</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="progress-bar-wrap" id="logProgressBar">
+          <div class="progress-bar-inner" id="logProgressInner"></div>
+        </div>
+
+        <div style="display: flex; gap: 10px; margin-bottom: 14px;">
+          <button id="btnSyncLogs" class="btn btn-primary" style="flex: 1;">Sync Dives from Device</button>
+          <button id="btnClearLogs" class="btn btn-danger btn-sm">Clear Flash</button>
+        </div>
+
+        <div class="card-title" style="font-size: 0.95rem;">Stored Sessions</div>
+        <div class="log-list" id="logListContainer">
+          <div style="color: var(--text-muted); text-align: center; padding: 20px;">
+            No dive records loaded. Connect via Bluetooth and click "Sync Dives" or "Load Demo Dive".
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: Device Settings -->
+    <section id="tab-settings" class="tab-content">
+      <div class="card">
+        <div class="card-title">Environmental & Sensor Calibration</div>
+        <div style="display: flex; flex-direction: column; gap: 14px;">
+          <div>
+            <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Water Environment</label>
+            <select id="settingWaterDensity">
+              <option value="1025.0">Seawater (1025 kg/m³)</option>
+              <option value="1000.0">Freshwater (1000 kg/m³)</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Dive Mode Sampling Interval</label>
+            <select id="settingSampleInterval">
+              <option value="250">250 ms (4.0 Hz)</option>
+              <option value="300" selected>300 ms (3.3 Hz — Recommended)</option>
+              <option value="400">400 ms (2.5 Hz)</option>
+              <option value="500">500 ms (2.0 Hz)</option>
+            </select>
+          </div>
+          <div>
+            <label style="font-size: 0.85rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Post-Dive Surface Confirmation Window</label>
+            <select id="settingSurfaceTimeout">
+              <option value="30000">30 seconds</option>
+              <option value="45000" selected>45 seconds (Recommended)</option>
+              <option value="60000">60 seconds</option>
+            </select>
+          </div>
+          <button id="btnSaveSettings" class="btn btn-primary" style="margin-top: 8px;">Update Device Settings</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: Wireless OTA Update -->
+    <section id="tab-ota" class="tab-content">
+      <div class="card">
+        <div class="card-title">Dual-Partition Wireless OTA Upgrade</div>
+        <p style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 14px;">
+          Flash new firmware wirelessly without opening the potted silicone enclosure. Safe fallback dual-partition architecture prevents bricking.
+        </p>
+
+        <div style="background: var(--bg-input); padding: 16px; border-radius: var(--radius-md); border: 1px dashed var(--border); text-align: center; margin-bottom: 14px;">
+          <input type="file" id="otaFileInput" accept=".bin" style="display: none;">
+          <button class="btn btn-secondary" onclick="document.getElementById('otaFileInput').click()">Select firmware.bin File</button>
+          <div id="otaFileName" style="font-size: 0.85rem; margin-top: 8px; color: var(--text-muted);">No file selected</div>
+        </div>
+
+        <div class="progress-bar-wrap" id="otaProgressBar">
+          <div class="progress-bar-inner" id="otaProgressInner"></div>
+        </div>
+        <div id="otaStatusText" style="font-size: 0.85rem; color: var(--text-muted); margin-bottom: 10px;"></div>
+
+        <button id="btnStartOta" class="btn btn-primary" style="width: 100%;" disabled>Flash Firmware to Device</button>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    Dive Alarm C3 Companion App &bull; Web Bluetooth PWA &bull; Operates 100% Offline
+  </footer>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

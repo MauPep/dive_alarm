@@ -1,0 +1,797 @@
+/**
+ * app.js - Web Bluetooth Companion Main Controller
+ */
+
+import { BleClient } from './ble.js';
+import { calculateBatteryPercentage, getBatteryStatusColor } from './lipo.js';
+import { play3600HzPattern } from './audio.js';
+import { DiveChart } from './chart.js';
+
+const ble = new BleClient();
+let chart = null;
+let currentDives = [];
+let activeDive = null;
+let lastBatteryMv = 0;
+let otaFirmwareBytes = null;
+let deferredInstallPrompt = null;
+
+// Default Presets Model
+let currentPresetIndex = 0;
+let presets = [
+  {
+    name: 'Standard',
+    alarms: [
+      { depth_m: 10.0, direction: 0, pattern: 1, enabled: true },
+      { depth_m: 20.0, direction: 0, pattern: 2, enabled: true },
+      { depth_m: 30.0, direction: 0, pattern: 3, enabled: true },
+      { depth_m: 15.0, direction: 1, pattern: 1, enabled: true },
+      { depth_m: 5.0,  direction: 1, pattern: 4, enabled: true }
+    ]
+  },
+  {
+    name: 'Deep Hunt',
+    alarms: [
+      { depth_m: 15.0, direction: 0, pattern: 1, enabled: true },
+      { depth_m: 25.0, direction: 0, pattern: 2, enabled: true },
+      { depth_m: 35.0, direction: 0, pattern: 4, enabled: true },
+      { depth_m: 10.0, direction: 1, pattern: 2, enabled: true }
+    ]
+  },
+  {
+    name: 'Training',
+    alarms: [
+      { depth_m: 5.0,  direction: 0, pattern: 1, enabled: true },
+      { depth_m: 10.0, direction: 0, pattern: 2, enabled: true },
+      { depth_m: 3.0,  direction: 1, pattern: 1, enabled: true }
+    ]
+  }
+];
+
+let deviceSettings = {
+  activePresetIndex: 0,
+  waterDensity: 1025.0,
+  diveSampleIntervalMs: 300,
+  surfaceExitTimeoutMs: 45000
+};
+
+window.addEventListener('DOMContentLoaded', () => {
+  // Init Canvas Chart with Hover/Touch interaction callback
+  const canvas = document.getElementById('diveChart');
+  chart = new DiveChart(canvas, handleChartHover);
+
+  setupEventListeners();
+  setupInstallPrompt();
+  loadStoredSettings();
+  syncSettingsForm();
+  loadDivesFromStorage();
+  renderAlarmTable();
+  updateBatteryUI(0, 0);
+
+  // Unregister SW on localhost to prevent stale caching during development
+  if ('serviceWorker' in navigator) {
+    if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+      navigator.serviceWorker.getRegistrations().then((registrations) => {
+        for (const reg of registrations) {
+          reg.unregister();
+        }
+      });
+      if ('caches' in window) {
+        caches.keys().then((keys) => Promise.all(keys.map((k) => caches.delete(k))));
+      }
+    } else {
+      navigator.serviceWorker.register('./sw.js').catch((err) => console.log('SW registration failed:', err));
+    }
+  }
+});
+
+function setupEventListeners() {
+  // Connect Button
+  const btnConnect = document.getElementById('btnConnect');
+  btnConnect.addEventListener('click', async () => {
+    if (ble.isConnected) {
+      ble.disconnect();
+      return;
+    }
+
+    try {
+      btnConnect.disabled = true;
+      btnConnect.innerText = 'Connecting...';
+      await ble.connect(handleStatusUpdate, handleDisconnect);
+      setConnectedState(true);
+
+      // Read initial config from device
+      try {
+        const s = await ble.readSettings();
+        deviceSettings = s;
+        currentPresetIndex = s.activePresetIndex;
+        updatePresetPills();
+        syncSettingsForm();
+        saveSettingsToStorage();
+      } catch (e) {
+        console.warn('Could not read settings from device:', e);
+      }
+    } catch (err) {
+      console.error('Connection failed:', err);
+      alert('Bluetooth connection failed: ' + err.message);
+      setConnectedState(false);
+    } finally {
+      btnConnect.disabled = false;
+    }
+  });
+
+  // Tab Navigation
+  document.querySelectorAll('.tab-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+      document.querySelectorAll('.tab-content').forEach((c) => c.classList.remove('active'));
+
+      btn.classList.add('active');
+      const target = document.getElementById(btn.dataset.tab);
+      if (target) target.classList.add('active');
+
+      if (btn.dataset.tab === 'tab-logs') {
+        chart.resize();
+      }
+    });
+  });
+
+  // Preset Selector Pills
+  document.querySelectorAll('.preset-pill').forEach((pill) => {
+    pill.addEventListener('click', () => {
+      currentPresetIndex = parseInt(pill.dataset.preset, 10);
+      updatePresetPills();
+      renderAlarmTable();
+    });
+  });
+
+  // Preset Name Input
+  const presetNameInput = document.getElementById('presetNameInput');
+  presetNameInput.addEventListener('change', (e) => {
+    presets[currentPresetIndex].name = e.target.value.trim() || `Preset ${currentPresetIndex + 1}`;
+    updatePresetPills();
+    saveSettingsToStorage();
+  });
+
+  // Add Alarm Row
+  document.getElementById('btnAddAlarm').addEventListener('click', () => {
+    if (presets[currentPresetIndex].alarms.length >= 8) {
+      alert('Maximum of 8 alarms per preset allowed.');
+      return;
+    }
+    presets[currentPresetIndex].alarms.push({
+      depth_m: 10.0,
+      direction: 0,
+      pattern: 1,
+      enabled: true
+    });
+    renderAlarmTable();
+    saveSettingsToStorage();
+  });
+
+  // Save Preset to Device
+  document.getElementById('btnSavePreset').addEventListener('click', async () => {
+    if (!ble.isConnected) {
+      alert('Connect to device first to upload presets.');
+      return;
+    }
+    try {
+      deviceSettings.activePresetIndex = currentPresetIndex;
+      await ble.writeSettings(deviceSettings);
+      await ble.writePreset(currentPresetIndex, presets[currentPresetIndex]);
+      saveSettingsToStorage();
+      alert(`Preset "${presets[currentPresetIndex].name}" saved to device!`);
+    } catch (e) {
+      alert('Failed to save preset: ' + e.message);
+    }
+  });
+
+  // Sync Dives Button
+  document.getElementById('btnSyncLogs').addEventListener('click', syncDives);
+
+  // Clear Dives Button
+  document.getElementById('btnClearLogs').addEventListener('click', async () => {
+    if (!confirm('Are you sure you want to delete all stored dive logs from the device?')) return;
+    if (!ble.isConnected) {
+      alert('Connect to device first.');
+      return;
+    }
+    try {
+      await ble.deleteAllDives();
+      currentDives = [];
+      localStorage.removeItem('dive_alarm_logs');
+      renderLogList();
+      chart.setData(null);
+      alert('All dive logs deleted from device.');
+    } catch (e) {
+      alert('Failed to clear logs: ' + e.message);
+    }
+  });
+
+  // Export CSV
+  document.getElementById('btnExportCsv').addEventListener('click', exportActiveDiveCsv);
+
+  // Export JSON
+  document.getElementById('btnExportJson').addEventListener('click', exportActiveDiveJson);
+
+  // Demo / Simulator Mode Button (for testing without hardware)
+  document.getElementById('btnDemoMode').addEventListener('click', loadDemoData);
+
+  // Save Device Settings
+  document.getElementById('btnSaveSettings').addEventListener('click', async () => {
+    deviceSettings.waterDensity = parseFloat(document.getElementById('settingWaterDensity').value) || 1025.0;
+    deviceSettings.diveSampleIntervalMs = parseInt(document.getElementById('settingSampleInterval').value, 10) || 300;
+    deviceSettings.surfaceExitTimeoutMs = parseInt(document.getElementById('settingSurfaceTimeout').value, 10) || 45000;
+    deviceSettings.activePresetIndex = currentPresetIndex;
+    saveSettingsToStorage();
+
+    if (!ble.isConnected) {
+      alert('Settings saved locally. Connect to the device to upload them.');
+      return;
+    }
+    try {
+      await ble.writeSettings(deviceSettings);
+      alert('Device settings updated!');
+    } catch (e) {
+      alert('Failed to update settings: ' + e.message);
+    }
+  });
+
+  // OTA File Selection
+  const otaFileInput = document.getElementById('otaFileInput');
+  const otaFileName = document.getElementById('otaFileName');
+  const btnStartOta = document.getElementById('btnStartOta');
+  const otaStatusText = document.getElementById('otaStatusText');
+
+  otaFileInput.addEventListener('change', async (e) => {
+    const file = e.target.files && e.target.files[0];
+    otaFirmwareBytes = null;
+    btnStartOta.disabled = true;
+
+    if (!file) {
+      otaFileName.innerText = 'No file selected';
+      otaStatusText.innerText = '';
+      return;
+    }
+
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const maxPartitionSize = 0x160000; // 1,441,792 bytes (app0 / app1)
+    if (bytes.length === 0 || bytes[0] !== 0xE9) {
+      otaFileName.innerText = `Invalid firmware image: ${file.name}`;
+      otaStatusText.innerText = 'Expected an ESP32 application .bin (magic byte 0xE9).';
+      return;
+    }
+    if (bytes.length > maxPartitionSize) {
+      otaFileName.innerText = `File too large: ${file.name} (${(bytes.length / 1024).toFixed(1)} KB)`;
+      otaStatusText.innerText = `Exceeds OTA partition size (${maxPartitionSize / 1024} KB).`;
+      return;
+    }
+
+    otaFirmwareBytes = bytes;
+    otaFileName.innerText = `${file.name} (${(bytes.length / 1024).toFixed(1)} KB)`;
+    otaStatusText.innerText = 'Ready to flash.';
+    btnStartOta.disabled = false;
+  });
+
+  // OTA Flash Button
+  btnStartOta.addEventListener('click', async () => {
+    if (!otaFirmwareBytes) return;
+    if (!ble.isConnected) {
+      alert('Connect to the device first to flash firmware.');
+      return;
+    }
+    if (lastBatteryMv > 0 && lastBatteryMv < 3700) {
+      alert(`Battery too low for OTA (${(lastBatteryMv / 1000).toFixed(2)} V). Charge above 3.70 V first.`);
+      return;
+    }
+    if (!confirm('Start wireless firmware update? Keep the device close until it reboots.')) {
+      return;
+    }
+
+    const otaBar = document.getElementById('otaProgressBar');
+    const otaInner = document.getElementById('otaProgressInner');
+    otaBar.style.display = 'block';
+    otaInner.style.width = '0%';
+    btnStartOta.disabled = true;
+    otaFileInput.disabled = true;
+    otaStatusText.innerText = 'Starting OTA update...';
+
+    try {
+      await ble.uploadFirmwareOta(otaFirmwareBytes, (pct, sent, total) => {
+        otaInner.style.width = `${pct}%`;
+        otaStatusText.innerText = `Uploading: ${pct}% (${(sent / 1024).toFixed(1)} / ${(total / 1024).toFixed(1)} KB)`;
+      });
+      otaInner.style.width = '100%';
+      otaStatusText.innerText = 'Update complete! Device is rebooting into the new firmware.';
+      alert('Firmware update succeeded! The device is rebooting.');
+    } catch (err) {
+      console.error('OTA failed:', err);
+      otaStatusText.innerText = `OTA failed: ${err.message}`;
+      alert('OTA update failed: ' + err.message);
+    } finally {
+      btnStartOta.disabled = !otaFirmwareBytes;
+      otaFileInput.disabled = false;
+    }
+  });
+}
+
+function setupInstallPrompt() {
+  const btnInstall = document.getElementById('btnInstallApp');
+  if (!btnInstall) return;
+
+  window.addEventListener('beforeinstallprompt', (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    btnInstall.style.display = 'inline-flex';
+  });
+
+  btnInstall.addEventListener('click', async () => {
+    if (!deferredInstallPrompt) return;
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    btnInstall.style.display = 'none';
+  });
+
+  window.addEventListener('appinstalled', () => {
+    deferredInstallPrompt = null;
+    btnInstall.style.display = 'none';
+  });
+}
+
+function syncSettingsForm() {
+  const densityEl = document.getElementById('settingWaterDensity');
+  const intervalEl = document.getElementById('settingSampleInterval');
+  const timeoutEl = document.getElementById('settingSurfaceTimeout');
+
+  if (densityEl) {
+    densityEl.value = Math.abs(deviceSettings.waterDensity - 1000.0) < 1.0 ? '1000.0' : '1025.0';
+  }
+  if (intervalEl) {
+    intervalEl.value = String(deviceSettings.diveSampleIntervalMs || 300);
+  }
+  if (timeoutEl) {
+    timeoutEl.value = String(deviceSettings.surfaceExitTimeoutMs || 45000);
+  }
+}
+
+function setConnectedState(connected) {
+  const badge = document.getElementById('connBadge');
+  const btn = document.getElementById('btnConnect');
+
+  if (connected) {
+    badge.className = 'badge badge-connected';
+    badge.innerText = 'Connected';
+    btn.innerText = 'Disconnect';
+    btn.className = 'btn btn-danger btn-sm';
+  } else {
+    badge.className = 'badge badge-disconnected';
+    badge.innerText = 'Disconnected';
+    btn.innerText = 'Connect Device';
+    btn.className = 'btn btn-primary btn-sm';
+  }
+}
+
+function handleDisconnect() {
+  setConnectedState(false);
+  updateBatteryUI(0, 0);
+  document.getElementById('statusState').innerText = '--';
+  document.getElementById('statusBaseline').innerText = '--';
+}
+
+function handleStatusUpdate(s) {
+  document.getElementById('statusState').innerText = s.stateName;
+  document.getElementById('statusBaseline').innerText = `${s.surfacePressure.toFixed(1)} mbar`;
+  updateBatteryUI(s.vbatMv, s.vbatRaw);
+}
+
+function updateBatteryUI(mv, raw) {
+  lastBatteryMv = mv || 0;
+  const pct = calculateBatteryPercentage(mv);
+  const color = getBatteryStatusColor(pct);
+
+  const elPct = document.getElementById('statusBatPct');
+  const elVolt = document.getElementById('statusBatVolt');
+
+  if (mv > 0) {
+    elPct.innerText = `${pct}%`;
+    elPct.style.color = color;
+    elVolt.innerText = `${(mv / 1000).toFixed(2)} V (${raw} ADC)`;
+  } else {
+    elPct.innerText = '--';
+    elPct.style.color = 'var(--text-muted)';
+    elVolt.innerText = 'Not connected';
+  }
+}
+
+function updatePresetPills() {
+  document.querySelectorAll('.preset-pill').forEach((pill) => {
+    const idx = parseInt(pill.dataset.preset, 10);
+    pill.classList.toggle('active', idx === currentPresetIndex);
+    pill.innerText = presets[idx].name;
+  });
+  document.getElementById('presetNameInput').value = presets[currentPresetIndex].name;
+}
+
+function renderAlarmTable() {
+  const tbody = document.getElementById('alarmTableBody');
+  tbody.innerHTML = '';
+  const currentAlarms = presets[currentPresetIndex].alarms;
+
+  currentAlarms.forEach((alarm, i) => {
+    const tr = document.createElement('tr');
+
+    tr.innerHTML = `
+      <td>
+        <input type="number" step="0.5" min="1" max="100" value="${alarm.depth_m}" data-idx="${i}" class="input-depth" style="width: 70px;"> m
+      </td>
+      <td>
+        <select data-idx="${i}" class="select-dir">
+          <option value="0" ${alarm.direction === 0 ? 'selected' : ''}>Descent (↓)</option>
+          <option value="1" ${alarm.direction === 1 ? 'selected' : ''}>Ascent (↑)</option>
+          <option value="2" ${alarm.direction === 2 ? 'selected' : ''}>Both (↕)</option>
+        </select>
+      </td>
+      <td>
+        <select data-idx="${i}" class="select-pattern">
+          <option value="1" ${alarm.pattern === 1 ? 'selected' : ''}>1 Short Beep</option>
+          <option value="2" ${alarm.pattern === 2 ? 'selected' : ''}>2 Short Beeps</option>
+          <option value="3" ${alarm.pattern === 3 ? 'selected' : ''}>3 Short Beeps</option>
+          <option value="4" ${alarm.pattern === 4 ? 'selected' : ''}>Long Warning</option>
+          <option value="5" ${alarm.pattern === 5 ? 'selected' : ''}>Rapid Pulse</option>
+        </select>
+      </td>
+      <td style="text-align: center;">
+        <button class="btn btn-secondary btn-sm btn-preview-sound" data-idx="${i}" data-pattern="${alarm.pattern}" title="Test 3.6 kHz pure tone">🔊</button>
+        <button class="alarm-del-btn" data-idx="${i}" title="Remove alarm">✕</button>
+      </td>
+    `;
+
+    tbody.appendChild(tr);
+  });
+
+  // Attach table events
+  tbody.querySelectorAll('.input-depth').forEach((el) => {
+    el.addEventListener('change', (e) => {
+      const idx = parseInt(e.target.dataset.idx, 10);
+      presets[currentPresetIndex].alarms[idx].depth_m = parseFloat(e.target.value) || 0;
+      saveSettingsToStorage();
+    });
+  });
+
+  tbody.querySelectorAll('.select-dir').forEach((el) => {
+    el.addEventListener('change', (e) => {
+      const idx = parseInt(e.target.dataset.idx, 10);
+      presets[currentPresetIndex].alarms[idx].direction = parseInt(e.target.value, 10);
+      saveSettingsToStorage();
+    });
+  });
+
+  tbody.querySelectorAll('.select-pattern').forEach((el) => {
+    el.addEventListener('change', (e) => {
+      const idx = parseInt(e.target.dataset.idx, 10);
+      const pattern = parseInt(e.target.value, 10);
+      presets[currentPresetIndex].alarms[idx].pattern = pattern;
+      const previewBtn = tbody.querySelector(`.btn-preview-sound[data-idx="${idx}"]`);
+      if (previewBtn) previewBtn.dataset.pattern = String(pattern);
+      saveSettingsToStorage();
+    });
+  });
+
+  tbody.querySelectorAll('.btn-preview-sound').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      const pat = presets[currentPresetIndex].alarms[idx]?.pattern ?? btn.dataset.pattern;
+      play3600HzPattern(pat);
+    });
+  });
+
+  tbody.querySelectorAll('.alarm-del-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.dataset.idx, 10);
+      presets[currentPresetIndex].alarms.splice(idx, 1);
+      renderAlarmTable();
+      saveSettingsToStorage();
+    });
+  });
+}
+
+async function syncDives() {
+  if (!ble.isConnected) {
+    alert('Connect to device first.');
+    return;
+  }
+
+  const pBar = document.getElementById('logProgressBar');
+  const pInner = document.getElementById('logProgressInner');
+  pBar.style.display = 'block';
+  pInner.style.width = '10%';
+
+  try {
+    const count = await ble.getDiveCount();
+    if (count === 0) {
+      alert('No stored dives found on device.');
+      pBar.style.display = 'none';
+      return;
+    }
+
+    currentDives = [];
+    for (let i = 0; i < count; i++) {
+      const summary = await ble.getDiveSummary(i);
+      if (summary) {
+        // Download full dive
+        pInner.style.width = `${Math.round(((i + 0.5) / count) * 100)}%`;
+        const fullDive = await ble.downloadDive(summary.diveId);
+        if (fullDive) {
+          currentDives.push(fullDive);
+        }
+      }
+      pInner.style.width = `${Math.round(((i + 1) / count) * 100)}%`;
+    }
+
+    renderLogList();
+    if (currentDives.length > 0) {
+      saveDivesToStorage();
+      selectDive(0);
+    }
+    alert(`Successfully synced ${currentDives.length} dives!`);
+  } catch (err) {
+    console.error('Dive sync error:', err);
+    alert('Failed to sync dives: ' + err.message);
+  } finally {
+    pBar.style.display = 'none';
+  }
+}
+
+function renderLogList() {
+  const container = document.getElementById('logListContainer');
+  container.innerHTML = '';
+
+  if (currentDives.length === 0) {
+    container.innerHTML = '<div style="color: var(--text-muted); text-align: center; padding: 20px;">No dive records loaded. Click "Sync Logs" or "Load Demo".</div>';
+    return;
+  }
+
+  currentDives.forEach((d, idx) => {
+    const dateStr = d.header.startEpoch > 0
+      ? new Date(d.header.startEpoch * 1000).toLocaleString()
+      : 'Unanchored Time';
+    const durSec = Math.round(d.header.durationMs / 1000);
+
+    const item = document.createElement('div');
+    item.className = 'log-item' + (activeDive === d ? ' active' : '');
+    item.innerHTML = `
+      <div>
+        <div style="font-weight: 700; color: var(--accent-cyan);">Dive #${d.header.diveId}</div>
+        <div style="font-size: 0.8rem; color: var(--text-muted);">${dateStr}</div>
+      </div>
+      <div style="text-align: right;">
+        <div style="font-weight: 700; font-size: 1.05rem;">${d.header.maxDepthM.toFixed(1)} m</div>
+        <div style="font-size: 0.8rem; color: var(--text-muted);">${durSec}s (${d.samples.length} pts)</div>
+      </div>
+    `;
+
+    item.addEventListener('click', () => selectDive(idx));
+    container.appendChild(item);
+  });
+}
+
+function handleChartHover(info) {
+  const elTime = document.getElementById('hudTime');
+  const elDepth = document.getElementById('hudDepth');
+  const elSpeed = document.getElementById('hudSpeed');
+  const elTemp = document.getElementById('hudTemp');
+
+  if (info) {
+    const sec = (info.msOffset / 1000).toFixed(1);
+    const m = Math.floor(info.msOffset / 60000);
+    const s = Math.floor((info.msOffset % 60000) / 1000);
+    const timeStr = m > 0 ? `${m}m ${s}s (${sec}s)` : `${sec}s`;
+
+    elTime.innerText = timeStr;
+    elDepth.innerText = `${info.depthM.toFixed(2)} m`;
+    elTemp.innerText = `${info.tempC.toFixed(1)} °C`;
+
+    const v = info.speedMs;
+    if (v > 0.05) {
+      elSpeed.innerText = `+${v.toFixed(2)} m/s (Descent)`;
+      elSpeed.style.color = '#38bdf8'; // Cyan
+    } else if (v < -0.05) {
+      elSpeed.innerText = `${v.toFixed(2)} m/s (Ascent)`;
+      elSpeed.style.color = '#22c55e'; // Green
+    } else {
+      elSpeed.innerText = `0.00 m/s (Level)`;
+      elSpeed.style.color = '#94a3b8'; // Slate
+    }
+  } else if (activeDive) {
+    const durSec = (activeDive.header.durationMs / 1000).toFixed(1);
+    elTime.innerText = `Total: ${durSec}s`;
+    elDepth.innerText = `Max: ${activeDive.header.maxDepthM.toFixed(2)} m`;
+    elSpeed.innerText = `Hover graph for speed`;
+    elSpeed.style.color = '#94a3b8';
+    elTemp.innerText = `--`;
+  } else {
+    elTime.innerText = '--';
+    elDepth.innerText = '--';
+    elSpeed.innerText = '--';
+    elSpeed.style.color = '#94a3b8';
+    elTemp.innerText = '--';
+  }
+}
+
+function selectDive(index) {
+  activeDive = currentDives[index];
+  renderLogList();
+  chart.setData(activeDive);
+
+  // Update summary header
+  const durSec = Math.round(activeDive.header.durationMs / 1000);
+  document.getElementById('chartTitle').innerText =
+    `Dive #${activeDive.header.diveId} Profile — Max: ${activeDive.header.maxDepthM.toFixed(1)} m | Duration: ${durSec} s`;
+
+  // Compute and populate freediving segment metrics
+  const stats = chart.getDiveStats();
+  if (stats) {
+    document.getElementById('statDescentTime').innerText = `${stats.descentTimeSec.toFixed(1)} s`;
+    document.getElementById('statHangTime').innerText = `${stats.hangTimeSec.toFixed(1)} s`;
+    document.getElementById('statAscentTime').innerText = `${stats.ascentTimeSec.toFixed(1)} s`;
+    document.getElementById('statDescentSpeed').innerText = `${stats.avgDescentSpeedMs.toFixed(2)} m/s`;
+    document.getElementById('statAscentSpeed').innerText = `${stats.avgAscentSpeedMs.toFixed(2)} m/s`;
+  } else {
+    document.getElementById('statDescentTime').innerText = '--';
+    document.getElementById('statHangTime').innerText = '--';
+    document.getElementById('statAscentTime').innerText = '--';
+    document.getElementById('statDescentSpeed').innerText = '--';
+    document.getElementById('statAscentSpeed').innerText = '--';
+  }
+
+  handleChartHover(null);
+}
+
+function exportActiveDiveCsv() {
+  if (!activeDive) {
+    alert('Select a dive first to export.');
+    return;
+  }
+  let csv = 'ms_offset,depth_meters,temperature_celsius\n';
+  for (const s of activeDive.samples) {
+    csv += `${s.msOffset},${s.depthM.toFixed(2)},${s.tempC.toFixed(2)}\n`;
+  }
+  downloadBlob(csv, `dive_${activeDive.header.diveId}.csv`, 'text/csv');
+}
+
+function exportActiveDiveJson() {
+  if (!activeDive) {
+    alert('Select a dive first to export.');
+    return;
+  }
+  const jsonStr = JSON.stringify(activeDive, null, 2);
+  downloadBlob(jsonStr, `dive_${activeDive.header.diveId}.json`, 'application/json');
+}
+
+function downloadBlob(content, filename, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// Generate realistic simulated freedive data for UI testing & demo
+function loadDemoData() {
+  const durationMs = 125000; // 2 min 5 sec
+  const targetDepth = 32.5;  // 32.5 meters
+  const sampleRate = 300;
+  const totalSamples = Math.floor(durationMs / sampleRate);
+
+  const samples = [];
+  for (let i = 0; i <= totalSamples; i++) {
+    const t = i * sampleRate;
+    let depth = 0;
+    // Descent: 0 to 40s (speed ~0.8 m/s)
+    if (t < 40000) {
+      depth = (t / 40000) * targetDepth;
+    }
+    // Bottom phase: 40s to 65s (gliding / exploration)
+    else if (t < 65000) {
+      depth = targetDepth + Math.sin(t / 2000) * 0.4;
+    }
+    // Ascent: 65s to 125s (speed ~0.55 m/s)
+    else {
+      depth = targetDepth - ((t - 65000) / 60000) * targetDepth;
+      if (depth < 0) depth = 0;
+    }
+
+    // Thermocline simulation: 24.5°C surface -> 18.2°C at 32m
+    const temp = 24.5 - (depth / targetDepth) * 6.3 + (Math.random() * 0.05);
+
+    samples.push({
+      msOffset: t,
+      depthM: parseFloat(depth.toFixed(2)),
+      tempC: parseFloat(temp.toFixed(2))
+    });
+  }
+
+  const demoDive = {
+    header: {
+      magic: 0x44495645,
+      version: 1,
+      diveId: 101,
+      startEpoch: Math.floor(Date.now() / 1000) - 3600,
+      timeValid: true,
+      surfacePressureMbar: 1013.25,
+      sampleIntervalMs: 300,
+      sampleCount: samples.length,
+      maxDepthM: targetDepth,
+      durationMs: durationMs
+    },
+    samples: samples
+  };
+
+  // Replace existing demo dive #101 without wiping synced real dives
+  demoDive.header.isDemo = true;
+  const existingIdx = currentDives.findIndex((d) => d.header && d.header.diveId === 101 && d.header.isDemo);
+  let targetIdx = 0;
+  if (existingIdx >= 0) {
+    currentDives[existingIdx] = demoDive;
+    targetIdx = existingIdx;
+  } else {
+    currentDives.unshift(demoDive);
+  }
+  saveDivesToStorage();
+  selectDive(targetIdx);
+
+  // Switch to Logbook tab
+  document.querySelector('.tab-btn[data-tab="tab-logs"]').click();
+}
+
+// --- Local Storage Persistence ---
+function saveDivesToStorage() {
+  try {
+    localStorage.setItem('dive_alarm_logs', JSON.stringify(currentDives));
+  } catch (e) {
+    console.warn('Failed to save dive logs to localStorage:', e);
+  }
+}
+
+function loadDivesFromStorage() {
+  try {
+    const raw = localStorage.getItem('dive_alarm_logs');
+    if (raw) {
+      currentDives = JSON.parse(raw);
+      renderLogList();
+      if (currentDives.length > 0) {
+        selectDive(0);
+      }
+    }
+  } catch (e) {
+    console.warn('Failed to load dive logs from localStorage:', e);
+  }
+}
+
+function saveSettingsToStorage() {
+  try {
+    localStorage.setItem('dive_alarm_presets', JSON.stringify(presets));
+    localStorage.setItem('dive_alarm_settings', JSON.stringify(deviceSettings));
+  } catch (e) {
+    console.warn('Failed to save settings to localStorage:', e);
+  }
+}
+
+function loadStoredSettings() {
+  try {
+    const savedPresets = localStorage.getItem('dive_alarm_presets');
+    if (savedPresets) {
+      presets = JSON.parse(savedPresets);
+    }
+    const savedSettings = localStorage.getItem('dive_alarm_settings');
+    if (savedSettings) {
+      deviceSettings = JSON.parse(savedSettings);
+      currentPresetIndex = deviceSettings.activePresetIndex || 0;
+      updatePresetPills();
+    }
+  } catch (e) {
+    console.warn('Failed to load settings from localStorage:', e);
+  }
+}
