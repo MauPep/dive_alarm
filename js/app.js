@@ -15,11 +15,18 @@ let lastBatteryMv = 0;
 let otaFirmwareBytes = null;
 let deferredInstallPrompt = null;
 
+// The device stores three presets, in slots 0-2. The app can hold any number of
+// presets: `slot` is where a preset is stored on the device, or null if it isn't.
+const DEVICE_SLOT_COUNT = 3;
+// The first presets are built in and can't be deleted; custom ones follow them.
+const BUILT_IN_PRESET_COUNT = 3;
+
 // Default Presets Model
 let currentPresetIndex = 0;
 let presets = [
   {
     name: 'Standard',
+    slot: 0,
     alarms: [
       { depth_m: 10.0, direction: 0, pattern: 1, enabled: true },
       { depth_m: 20.0, direction: 0, pattern: 2, enabled: true },
@@ -29,7 +36,8 @@ let presets = [
     ]
   },
   {
-    name: 'Deep Hunt',
+    name: 'Depth',
+    slot: 1,
     alarms: [
       { depth_m: 15.0, direction: 0, pattern: 1, enabled: true },
       { depth_m: 25.0, direction: 0, pattern: 2, enabled: true },
@@ -39,6 +47,7 @@ let presets = [
   },
   {
     name: 'Training',
+    slot: 2,
     alarms: [
       { depth_m: 5.0,  direction: 0, pattern: 1, enabled: true },
       { depth_m: 10.0, direction: 0, pattern: 2, enabled: true },
@@ -64,7 +73,6 @@ window.addEventListener('DOMContentLoaded', () => {
   loadStoredSettings();
   syncSettingsForm();
   loadDivesFromStorage();
-  renderAlarmTable();
   updateBatteryUI(0, 0);
 
   // Unregister SW on localhost to prevent stale caching during development
@@ -103,8 +111,7 @@ function setupEventListeners() {
       try {
         const s = await ble.readSettings();
         deviceSettings = s;
-        currentPresetIndex = s.activePresetIndex;
-        updatePresetPills();
+        selectPresetInSlot(s.activePresetIndex);
         syncSettingsForm();
         saveSettingsToStorage();
       } catch (e) {
@@ -135,13 +142,30 @@ function setupEventListeners() {
     });
   });
 
-  // Preset Selector Pills
-  document.querySelectorAll('.preset-pill').forEach((pill) => {
-    pill.addEventListener('click', () => {
-      currentPresetIndex = parseInt(pill.dataset.preset, 10);
-      updatePresetPills();
-      renderAlarmTable();
+  // New Custom Preset
+  document.getElementById('btnNewPreset').addEventListener('click', () => {
+    presets.push({
+      name: nextCustomPresetName(),
+      slot: null,
+      alarms: [{ depth_m: 10.0, direction: 0, pattern: 1, enabled: true }]
     });
+    selectPreset(presets.length - 1);
+    saveSettingsToStorage();
+    presetNameInput.focus();
+    presetNameInput.select();
+  });
+
+  // Delete Custom Preset
+  document.getElementById('btnDeletePreset').addEventListener('click', () => {
+    const preset = presets[currentPresetIndex];
+    if (preset.slot !== null) {
+      alert(`"${preset.name}" is stored on the device. Save another preset in its place before deleting it.`);
+      return;
+    }
+    if (!confirm(`Delete preset "${preset.name}"?`)) return;
+    presets.splice(currentPresetIndex, 1);
+    selectPreset(currentPresetIndex - 1);
+    saveSettingsToStorage();
   });
 
   // Preset Name Input
@@ -174,12 +198,23 @@ function setupEventListeners() {
       alert('Connect to device first to upload presets.');
       return;
     }
+    const preset = presets[currentPresetIndex];
+    const slot = parseInt(document.getElementById('presetSlotSelect').value, 10);
     try {
-      deviceSettings.activePresetIndex = currentPresetIndex;
-      await ble.writeSettings(deviceSettings);
-      await ble.writePreset(currentPresetIndex, presets[currentPresetIndex]);
+      // Store the preset before activating its slot, so that a failed write
+      // never leaves the device running the slot's previous alarms.
+      await ble.writePreset(slot, preset);
+      presets.forEach((p) => {
+        if (p.slot === slot) p.slot = null;
+      });
+      preset.slot = slot;
+      updatePresetPills();
       saveSettingsToStorage();
-      alert(`Preset "${presets[currentPresetIndex].name}" saved to device!`);
+
+      await ble.writeSettings({ ...deviceSettings, activePresetIndex: slot });
+      deviceSettings.activePresetIndex = slot;
+      saveSettingsToStorage();
+      alert(`Preset "${preset.name}" saved to device!`);
     } catch (e) {
       alert('Failed to save preset: ' + e.message);
     }
@@ -221,7 +256,8 @@ function setupEventListeners() {
     deviceSettings.waterDensity = parseFloat(document.getElementById('settingWaterDensity').value) || 1025.0;
     deviceSettings.diveSampleIntervalMs = parseInt(document.getElementById('settingSampleInterval').value, 10) || 300;
     deviceSettings.surfaceExitTimeoutMs = parseInt(document.getElementById('settingSurfaceTimeout').value, 10) || 45000;
-    deviceSettings.activePresetIndex = currentPresetIndex;
+    // A preset that isn't on the device can't be active, so leave the active slot alone.
+    deviceSettings.activePresetIndex = presets[currentPresetIndex].slot ?? deviceSettings.activePresetIndex;
     saveSettingsToStorage();
 
     if (!ble.isConnected) {
@@ -403,13 +439,59 @@ function updateBatteryUI(mv, raw) {
   }
 }
 
+function selectPreset(index) {
+  currentPresetIndex = index;
+  updatePresetPills();
+  renderAlarmTable();
+}
+
+function selectPresetInSlot(slot) {
+  const index = presets.findIndex((p) => p.slot === slot);
+  selectPreset(index === -1 ? 0 : index);
+}
+
+function nextCustomPresetName() {
+  let n = 1;
+  while (presets.some((p) => p.name === `Custom ${n}`)) n++;
+  return `Custom ${n}`;
+}
+
 function updatePresetPills() {
-  document.querySelectorAll('.preset-pill').forEach((pill) => {
-    const idx = parseInt(pill.dataset.preset, 10);
+  const selector = document.getElementById('presetSelector');
+  selector.innerHTML = '';
+  presets.forEach((preset, idx) => {
+    const pill = document.createElement('div');
+    pill.className = 'preset-pill';
     pill.classList.toggle('active', idx === currentPresetIndex);
-    pill.innerText = presets[idx].name;
+    pill.innerText = preset.name;
+    pill.addEventListener('click', () => selectPreset(idx));
+    selector.appendChild(pill);
   });
-  document.getElementById('presetNameInput').value = presets[currentPresetIndex].name;
+
+  const current = presets[currentPresetIndex];
+  document.getElementById('presetNameInput').value = current.name;
+  document.getElementById('btnDeletePreset').style.display =
+    currentPresetIndex >= BUILT_IN_PRESET_COUNT ? '' : 'none';
+  updateSlotSelect(current);
+}
+
+function updateSlotSelect(preset) {
+  const onDevice = preset.slot !== null;
+  document.getElementById('presetSlotLabel').innerText = onDevice
+    ? 'Stored on Device'
+    : 'Not on device. Saving it will replace:';
+
+  const select = document.getElementById('presetSlotSelect');
+  select.innerHTML = '';
+  for (let slot = 0; slot < DEVICE_SLOT_COUNT; slot++) {
+    const occupant = presets.find((p) => p.slot === slot);
+    const option = document.createElement('option');
+    option.value = String(slot);
+    option.innerText = `Slot ${slot + 1}: ${occupant ? occupant.name : 'unknown'}`;
+    select.appendChild(option);
+  }
+  select.value = String(onDevice ? preset.slot : DEVICE_SLOT_COUNT - 1);
+  select.disabled = onDevice;
 }
 
 function renderAlarmTable() {
@@ -784,14 +866,23 @@ function loadStoredSettings() {
     const savedPresets = localStorage.getItem('dive_alarm_presets');
     if (savedPresets) {
       presets = JSON.parse(savedPresets);
+      migrateStoredPresets();
     }
     const savedSettings = localStorage.getItem('dive_alarm_settings');
     if (savedSettings) {
       deviceSettings = JSON.parse(savedSettings);
-      currentPresetIndex = deviceSettings.activePresetIndex || 0;
-      updatePresetPills();
     }
   } catch (e) {
     console.warn('Failed to load settings from localStorage:', e);
   }
+  selectPresetInSlot(deviceSettings.activePresetIndex);
+}
+
+// Presets saved by versions without custom presets have no slot: their position was the slot.
+function migrateStoredPresets() {
+  presets.forEach((preset, idx) => {
+    if (preset.slot !== undefined) return;
+    preset.slot = idx;
+    if (preset.name === 'Deep Hunt') preset.name = 'Depth';
+  });
 }

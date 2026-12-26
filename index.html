@@ -70,16 +70,23 @@
       <div class="card">
         <div class="card-title">
           <span>Active Preset</span>
+          <button id="btnNewPreset" class="btn btn-secondary btn-sm">+ New Preset</button>
         </div>
-        <div class="preset-selector">
-          <div class="preset-pill active" data-preset="0">Standard</div>
-          <div class="preset-pill" data-preset="1">Deep Hunt</div>
-          <div class="preset-pill" data-preset="2">Training</div>
+        <div class="preset-selector" id="presetSelector">
+          <!-- Dynamically populated pills -->
         </div>
 
         <div style="margin-bottom: 14px;">
           <label style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Preset Name</label>
-          <input type="text" id="presetNameInput" value="Standard" maxlength="15">
+          <div style="display: flex; gap: 8px;">
+            <input type="text" id="presetNameInput" value="Standard" maxlength="15">
+            <button id="btnDeletePreset" class="btn btn-danger btn-sm" style="display: none;">Delete</button>
+          </div>
+        </div>
+
+        <div style="margin-bottom: 14px;">
+          <label id="presetSlotLabel" for="presetSlotSelect" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Stored on Device</label>
+          <select id="presetSlotSelect"></select>
         </div>
 
         <table class="alarm-table">

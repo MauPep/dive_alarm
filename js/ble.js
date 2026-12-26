@@ -154,10 +154,8 @@ export class BleClient {
     v.setUint8(0, 0x02); // CMD_PRESET
     v.setUint8(1, presetIndex);
 
-    // Write name (16 bytes)
-    const enc = new TextEncoder();
-    const nameBytes = enc.encode(preset.name.slice(0, 15));
-    new Uint8Array(buf, 2, nameBytes.length).set(nameBytes);
+    // Write name (16 bytes, NUL-terminated; accented letters take 2 bytes)
+    new TextEncoder().encodeInto(preset.name, new Uint8Array(buf, 2, 15));
 
     v.setUint8(18, preset.alarms.length);
 
