@@ -1,5 +1,5 @@
 // Dive Alarm Companion - Offline Service Worker (Precache + Network-First)
-const CACHE_NAME = 'dive-alarm-v1.4';
+const CACHE_NAME = 'dive-alarm-v1.5';
 const ASSETS = [
   './',
   './index.html',

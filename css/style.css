@@ -97,6 +97,11 @@ header {
   transform: scale(0.98);
 }
 
+.btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .btn-primary {
   background: var(--accent-blue);
   color: #fff;
@@ -232,13 +237,13 @@ header {
 /* Preset selector */
 .preset-selector {
   display: flex;
-  flex-wrap: wrap;
   gap: 8px;
   margin-bottom: 14px;
 }
 
 .preset-pill {
-  flex: 1 1 28%;
+  flex: 1;
+  min-width: 0;
   text-align: center;
   padding: 10px;
   background: var(--bg-input);
@@ -253,6 +258,16 @@ header {
   background: rgba(56, 189, 248, 0.15);
   border-color: var(--accent-cyan);
   color: var(--accent-cyan);
+}
+
+.preset-pill-note {
+  font-size: 0.7rem;
+  font-weight: 500;
+  color: var(--success);
+}
+
+.preset-pill.dirty .preset-pill-note {
+  color: var(--warning);
 }
 
 /* Alarm Table */

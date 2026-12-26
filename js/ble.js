@@ -13,6 +13,50 @@ export const UUIDS = {
   OTA:        '7a9a0007-c30f-488f-a496-e8d9753df100'
 };
 
+const PRESET_COUNT = 3;
+const MAX_ALARMS = 8;
+const ALARM_BYTES = 7;
+const SETTINGS_BYTES = 11;
+const PRESET_BYTES = 16 + 1 + MAX_ALARMS * ALARM_BYTES;
+
+function encodePreset(preset) {
+  const bytes = new Uint8Array(PRESET_BYTES);
+  const v = new DataView(bytes.buffer);
+  // Name: 16 bytes, NUL-terminated; accented letters take 2 bytes
+  new TextEncoder().encodeInto(preset.name, bytes.subarray(0, 15));
+  v.setUint8(16, preset.alarms.length);
+  preset.alarms.forEach((a, i) => {
+    const offset = 17 + i * ALARM_BYTES;
+    v.setFloat32(offset, a.depth_m, true);
+    v.setUint8(offset + 4, a.direction);
+    v.setUint8(offset + 5, a.pattern);
+    v.setUint8(offset + 6, a.enabled ? 1 : 0);
+  });
+  return bytes;
+}
+
+function decodePreset(v) {
+  const name = new Uint8Array(v.buffer, v.byteOffset, 16);
+  const end = name.indexOf(0);
+  const alarms = [];
+  for (let i = 0; i < Math.min(v.getUint8(16), MAX_ALARMS); i++) {
+    const offset = 17 + i * ALARM_BYTES;
+    alarms.push({
+      depth_m: Math.round(v.getFloat32(offset, true) * 100) / 100,
+      direction: v.getUint8(offset + 4),
+      pattern: v.getUint8(offset + 5),
+      enabled: v.getUint8(offset + 6) !== 0
+    });
+  }
+  return { name: new TextDecoder().decode(name.subarray(0, end === -1 ? 16 : end)), alarms };
+}
+
+// Same once stored on the device, whatever its rounding of names and depths
+export function isSamePreset(a, b) {
+  const other = encodePreset(b);
+  return encodePreset(a).every((byte, i) => byte === other[i]);
+}
+
 export class BleClient {
   constructor() {
     this.device = null;
@@ -124,17 +168,24 @@ export class BleClient {
     }
   }
 
-  async readSettings() {
+  // Older firmware returns the settings only; `presets` is then null.
+  async readConfig() {
     const val = await this.chars.config.readValue();
-    if (val.byteLength < 11) {
+    if (val.byteLength < SETTINGS_BYTES) {
       throw new Error(`Unexpected settings length: ${val.byteLength} bytes`);
     }
-    return {
+    const settings = {
       activePresetIndex: val.getUint8(0),
       waterDensity: val.getFloat32(1, true),
       diveSampleIntervalMs: val.getUint16(5, true),
       surfaceExitTimeoutMs: val.getUint32(7, true)
     };
+    let presets = null;
+    if (val.byteLength >= SETTINGS_BYTES + PRESET_COUNT * PRESET_BYTES) {
+      presets = Array.from({ length: PRESET_COUNT }, (_, i) =>
+        decodePreset(new DataView(val.buffer, val.byteOffset + SETTINGS_BYTES + i * PRESET_BYTES, PRESET_BYTES)));
+    }
+    return { settings, presets };
   }
 
   async writeSettings(settings) {
@@ -149,33 +200,11 @@ export class BleClient {
   }
 
   async writePreset(presetIndex, preset) {
-    const buf = new ArrayBuffer(2 + 16 + 1 + (8 * 7));
-    const v = new DataView(buf);
-    v.setUint8(0, 0x02); // CMD_PRESET
-    v.setUint8(1, presetIndex);
-
-    // Write name (16 bytes, NUL-terminated; accented letters take 2 bytes)
-    new TextEncoder().encodeInto(preset.name, new Uint8Array(buf, 2, 15));
-
-    v.setUint8(18, preset.alarms.length);
-
-    let offset = 19;
-    for (let i = 0; i < 8; i++) {
-      if (i < preset.alarms.length) {
-        const a = preset.alarms[i];
-        v.setFloat32(offset, a.depth_m, true);
-        v.setUint8(offset + 4, a.direction);
-        v.setUint8(offset + 5, a.pattern);
-        v.setUint8(offset + 6, a.enabled ? 1 : 0);
-      } else {
-        v.setFloat32(offset, 0.0, true);
-        v.setUint8(offset + 4, 0);
-        v.setUint8(offset + 5, 0);
-        v.setUint8(offset + 6, 0);
-      }
-      offset += 7;
-    }
-    await this.chars.config.writeValue(buf);
+    const pkt = new Uint8Array(2 + PRESET_BYTES);
+    pkt[0] = 0x02; // CMD_PRESET
+    pkt[1] = presetIndex;
+    pkt.set(encodePreset(preset), 2);
+    await this.chars.config.writeValue(pkt);
   }
 
   // Helper for waiting on a notify response

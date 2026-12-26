@@ -59,34 +59,36 @@
 
     <!-- Navigation Tabs -->
     <nav class="tabs">
-      <button class="tab-btn active" data-tab="tab-alarms">Alarms & Presets</button>
+      <button class="tab-btn active" data-tab="tab-alarms">Alarms & Profiles</button>
       <button class="tab-btn" data-tab="tab-logs">Dive Logbook & Charts</button>
       <button class="tab-btn" data-tab="tab-settings">Device Settings</button>
       <button class="tab-btn" data-tab="tab-ota">Wireless OTA</button>
     </nav>
 
-    <!-- TAB 1: Alarms & Presets -->
+    <!-- TAB 1: Alarms & Profiles -->
     <section id="tab-alarms" class="tab-content active">
       <div class="card">
         <div class="card-title">
-          <span>Active Preset</span>
-          <button id="btnNewPreset" class="btn btn-secondary btn-sm">+ New Preset</button>
+          <span>Alarm Profiles</span>
         </div>
-        <div class="preset-selector" id="presetSelector">
-          <!-- Dynamically populated pills -->
-        </div>
-
-        <div style="margin-bottom: 14px;">
-          <label style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Preset Name</label>
-          <div style="display: flex; gap: 8px;">
-            <input type="text" id="presetNameInput" value="Standard" maxlength="15">
-            <button id="btnDeletePreset" class="btn btn-danger btn-sm" style="display: none;">Delete</button>
+        <div class="preset-selector">
+          <div class="preset-pill active">
+            <div class="preset-pill-name">1. Standard</div>
+            <div class="preset-pill-note">&nbsp;</div>
+          </div>
+          <div class="preset-pill">
+            <div class="preset-pill-name">2. Depth</div>
+            <div class="preset-pill-note">&nbsp;</div>
+          </div>
+          <div class="preset-pill">
+            <div class="preset-pill-name">3. Training</div>
+            <div class="preset-pill-note">&nbsp;</div>
           </div>
         </div>
 
         <div style="margin-bottom: 14px;">
-          <label id="presetSlotLabel" for="presetSlotSelect" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Stored on Device</label>
-          <select id="presetSlotSelect"></select>
+          <label for="presetNameInput" style="font-size: 0.8rem; color: var(--text-muted); display: block; margin-bottom: 4px;">Profile Name</label>
+          <input type="text" id="presetNameInput" value="Standard" maxlength="15">
         </div>
 
         <table class="alarm-table">
@@ -105,7 +107,11 @@
 
         <div style="display: flex; gap: 10px; justify-content: space-between; align-items: center; margin-top: 10px;">
           <button id="btnAddAlarm" class="btn btn-secondary btn-sm">+ Add Alarm</button>
-          <button id="btnSavePreset" class="btn btn-primary">Save Preset to Device</button>
+          <button id="btnDiscardPreset" class="btn btn-secondary btn-sm" disabled>Discard Changes</button>
+        </div>
+        <div style="display: flex; gap: 10px; margin-top: 10px;">
+          <button id="btnSavePreset" class="btn btn-secondary" style="flex: 1;">Save to Device</button>
+          <button id="btnActivatePreset" class="btn btn-primary" style="flex: 1;">Set as Active</button>
         </div>
       </div>
     </section>
