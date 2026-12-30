@@ -307,11 +307,13 @@ function setupEventListeners() {
       notify.warn('Connect to the device first to flash firmware.');
       return;
     }
-    if (lastBatteryMv > 0 && lastBatteryMv < 3700) {
-      notify.warn(`Battery too low for OTA (${(lastBatteryMv / 1000).toFixed(2)} V). Charge above 3.70 V first.`);
-      return;
-    }
-    if (!await askConfirm('Start the wireless firmware update? Keep the device close until it restarts.', 'Start update')) {
+    // Below 2.5 V no battery is connected (as in the firmware). A power cut is not dangerous,
+    // because the running firmware stays until the new one has fully arrived.
+    const lowBattery = lastBatteryMv >= 2500 && lastBatteryMv < 3700;
+    const question = lowBattery
+      ? `The battery reads ${(lastBatteryMv / 1000).toFixed(2)} V, which is low. If the power runs out, the update stops and the current firmware stays. Continue only if the device is on USB power or has no battery.`
+      : 'Start the wireless firmware update? Keep the device close until it restarts.';
+    if (!await askConfirm(question, lowBattery ? 'Update anyway' : 'Start update')) {
       return;
     }
 
