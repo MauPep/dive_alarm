@@ -292,6 +292,49 @@ header {
   vertical-align: middle;
 }
 
+.alarm-depth,
+.alarm-actions {
+  white-space: nowrap;
+}
+
+.alarm-actions {
+  text-align: center;
+}
+
+.alarm-depth .input-depth {
+  width: 70px;
+}
+
+/* Phones: depth and buttons on one line, direction and sound below at full width */
+@media (max-width: 560px) {
+  .alarm-table,
+  .alarm-table tbody {
+    display: block;
+  }
+
+  .alarm-table thead {
+    display: none;
+  }
+
+  .alarm-table tr {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    padding: 12px 0;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .alarm-table td {
+    padding: 0;
+    border: none;
+  }
+
+  .alarm-table .alarm-actions {
+    grid-area: 1 / 2;
+    text-align: right;
+  }
+}
+
 input, select {
   background: var(--bg-input);
   border: 1px solid var(--border);

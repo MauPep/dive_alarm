@@ -527,18 +527,18 @@ function renderAlarmTable() {
     const tr = document.createElement('tr');
 
     tr.innerHTML = `
-      <td>
-        <input type="number" step="0.5" min="1" max="100" value="${alarm.depth_m}" data-idx="${i}" class="input-depth" style="width: 70px;"> m
+      <td class="alarm-depth">
+        <input type="number" step="0.5" min="1" max="100" value="${alarm.depth_m}" data-idx="${i}" class="input-depth" aria-label="Depth in meters"> m
       </td>
       <td>
-        <select data-idx="${i}" class="select-dir">
+        <select data-idx="${i}" class="select-dir" aria-label="Direction">
           <option value="0" ${alarm.direction === 0 ? 'selected' : ''}>Descent (↓)</option>
           <option value="1" ${alarm.direction === 1 ? 'selected' : ''}>Ascent (↑)</option>
           <option value="2" ${alarm.direction === 2 ? 'selected' : ''}>Both (↕)</option>
         </select>
       </td>
       <td>
-        <select data-idx="${i}" class="select-pattern">
+        <select data-idx="${i}" class="select-pattern" aria-label="Sound">
           <option value="1" ${alarm.pattern === 1 ? 'selected' : ''}>1 Short Beep</option>
           <option value="2" ${alarm.pattern === 2 ? 'selected' : ''}>2 Short Beeps</option>
           <option value="3" ${alarm.pattern === 3 ? 'selected' : ''}>3 Short Beeps</option>
@@ -546,9 +546,9 @@ function renderAlarmTable() {
           <option value="5" ${alarm.pattern === 5 ? 'selected' : ''}>Rapid Pulse</option>
         </select>
       </td>
-      <td style="text-align: center;">
+      <td class="alarm-actions">
         <button class="btn btn-secondary btn-sm btn-preview-sound" data-idx="${i}" data-pattern="${alarm.pattern}" title="Test 3.6 kHz pure tone">🔊</button>
-        <button class="alarm-del-btn" data-idx="${i}" title="Remove alarm">✕</button>
+        <button class="alarm-del-btn" data-idx="${i}" title="Remove alarm" aria-label="Remove alarm">✕</button>
       </td>
     `;
 
