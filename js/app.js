@@ -55,7 +55,9 @@ let presets = [
 let devicePresets = null;     // Presets as stored on the connected device, if it reports them
 let deviceActiveIndex = null; // Active preset reported by the connected device
 
+// `dirty`: changed in the app and not uploaded to the device yet
 let deviceSettings = {
+  dirty: false,
   activePresetIndex: 0,
   waterDensity: 1025.0,
   diveSampleIntervalMs: 300,
@@ -109,12 +111,17 @@ function setupEventListeners() {
       // Read initial config from device
       try {
         const config = await ble.readConfig();
-        deviceSettings = config.settings;
         deviceActiveIndex = config.settings.activePresetIndex;
+        const prepared = deviceSettings.dirty ? deviceSettings : null;
+        // The active profile always comes from the device
+        deviceSettings = { ...(prepared ?? config.settings), activePresetIndex: deviceActiveIndex, dirty: !!prepared };
         if (config.presets) adoptDevicePresets(config.presets);
-        selectPreset(deviceActiveIndex);
+        // Open on unsaved work, if there is any, so it doesn't look lost
+        const unsaved = presets[currentPresetIndex].dirty ? currentPresetIndex : presets.findIndex((p) => p.dirty);
+        selectPreset(unsaved === -1 ? deviceActiveIndex : unsaved);
         syncSettingsForm();
         saveSettingsToStorage();
+        if (prepared) await uploadSettings('The settings you prepared are now on the device.');
       } catch (e) {
         console.warn('Could not read settings from device:', e);
       }
@@ -245,18 +252,14 @@ function setupEventListeners() {
     deviceSettings.waterDensity = parseFloat(document.getElementById('settingWaterDensity').value) || 1025.0;
     deviceSettings.diveSampleIntervalMs = parseInt(document.getElementById('settingSampleInterval').value, 10) || 300;
     deviceSettings.surfaceExitTimeoutMs = parseInt(document.getElementById('settingSurfaceTimeout').value, 10) || 45000;
+    deviceSettings.dirty = true;
     saveSettingsToStorage();
 
     if (!ble.isConnected) {
-      alert('Settings saved locally. Connect to the device to upload them.');
+      alert('Settings saved in the app. They will be uploaded when you connect.');
       return;
     }
-    try {
-      await ble.writeSettings(deviceSettings);
-      alert('Device settings updated!');
-    } catch (e) {
-      alert('Failed to update settings: ' + e.message);
-    }
+    await uploadSettings('Device settings updated!');
   });
 
   // OTA File Selection
@@ -472,6 +475,18 @@ function adoptDevicePresets(stored) {
     if (stored[idx].name === 'Deep Hunt') return { ...structuredClone(stored[idx]), name: 'Depth', dirty: true };
     return { ...structuredClone(stored[idx]), dirty: false };
   });
+}
+
+// Settings stay `dirty` until the device has them, so a failed upload is retried at the next connection.
+async function uploadSettings(successMessage) {
+  try {
+    await ble.writeSettings(deviceSettings);
+    deviceSettings.dirty = false;
+    saveSettingsToStorage();
+    alert(successMessage);
+  } catch (e) {
+    alert('Failed to update settings: ' + e.message);
+  }
 }
 
 async function savePresetToDevice(index) {
