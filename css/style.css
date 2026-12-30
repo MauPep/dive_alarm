@@ -468,3 +468,75 @@ canvas#diveChart {
   border-top: 1px solid var(--border);
   margin-top: auto;
 }
+
+/* Notices and confirmations */
+.notices {
+  position: fixed;
+  left: 16px;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  z-index: 1000;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  max-width: 440px;
+  padding: 12px 8px 12px 16px;
+  background: var(--bg-card-hover);
+  color: var(--text-main);
+  border: 1px solid var(--success);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+  font-size: 0.95rem;
+  line-height: 1.4;
+  pointer-events: auto;
+}
+
+.notice span {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
+.notice-warn { border-color: var(--warning); }
+.notice-error { border-color: var(--danger); }
+
+.notice-close {
+  width: 40px;
+  height: 40px;
+  flex: none;
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 1.4rem;
+  cursor: pointer;
+}
+
+.confirm-dialog {
+  margin: auto;
+  width: min(400px, calc(100vw - 32px));
+  padding: 24px;
+  background: var(--bg-card);
+  color: var(--text-main);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  line-height: 1.5;
+}
+
+.confirm-dialog::backdrop {
+  background: rgba(0, 0, 0, 0.65);
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 12px;
+  margin-top: 20px;
+}

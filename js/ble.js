@@ -18,6 +18,7 @@ const MAX_ALARMS = 8;
 const ALARM_BYTES = 7;
 const SETTINGS_BYTES = 11;
 const PRESET_BYTES = 16 + 1 + MAX_ALARMS * ALARM_BYTES;
+const VERSION_BYTES = 16;
 
 function encodePreset(preset) {
   const bytes = new Uint8Array(PRESET_BYTES);
@@ -168,7 +169,7 @@ export class BleClient {
     }
   }
 
-  // Older firmware returns the settings only; `presets` is then null.
+  // Older firmware returns the settings only; `presets` and `fwVersion` are then null.
   async readConfig() {
     const val = await this.chars.config.readValue();
     if (val.byteLength < SETTINGS_BYTES) {
@@ -185,7 +186,14 @@ export class BleClient {
       presets = Array.from({ length: PRESET_COUNT }, (_, i) =>
         decodePreset(new DataView(val.buffer, val.byteOffset + SETTINGS_BYTES + i * PRESET_BYTES, PRESET_BYTES)));
     }
-    return { settings, presets };
+    // Firmware 1.3.0 and later adds its version
+    const versionAt = SETTINGS_BYTES + PRESET_COUNT * PRESET_BYTES;
+    let fwVersion = null;
+    if (val.byteLength >= versionAt + VERSION_BYTES) {
+      const bytes = new Uint8Array(val.buffer, val.byteOffset + versionAt, VERSION_BYTES);
+      fwVersion = new TextDecoder().decode(bytes).split('\0')[0];
+    }
+    return { settings, presets, fwVersion };
   }
 
   async writeSettings(settings) {

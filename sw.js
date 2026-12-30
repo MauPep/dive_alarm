@@ -1,5 +1,5 @@
 // Dive Alarm Companion - Offline Service Worker (Precache + Network-First)
-const CACHE_NAME = 'dive-alarm-v1.6';
+const CACHE_NAME = 'dive-alarm-v1.7';
 const ASSETS = [
   './',
   './index.html',
@@ -11,6 +11,7 @@ const ASSETS = [
   './js/lipo.js',
   './js/audio.js',
   './js/ble.js',
+  './js/messages.js',
   './js/chart.js',
   './js/app.js'
 ];

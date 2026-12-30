@@ -3,6 +3,7 @@
  */
 
 import { BleClient, isSamePreset } from './ble.js';
+import { notify, askConfirm } from './messages.js';
 import { calculateBatteryPercentage, getBatteryStatusColor } from './lipo.js';
 import { play3600HzPattern } from './audio.js';
 import { DiveChart } from './chart.js';
@@ -112,6 +113,7 @@ function setupEventListeners() {
       try {
         const config = await ble.readConfig();
         deviceActiveIndex = config.settings.activePresetIndex;
+        document.getElementById('statusFirmware').innerText = config.fwVersion ?? 'Older than 1.3.0';
         const prepared = deviceSettings.dirty ? deviceSettings : null;
         // The active profile always comes from the device
         deviceSettings = { ...(prepared ?? config.settings), activePresetIndex: deviceActiveIndex, dirty: !!prepared };
@@ -127,7 +129,7 @@ function setupEventListeners() {
       }
     } catch (err) {
       console.error('Connection failed:', err);
-      alert('Bluetooth connection failed: ' + err.message);
+      notify.error('Bluetooth connection failed: ' + err.message);
       setConnectedState(false);
     } finally {
       btnConnect.disabled = false;
@@ -165,7 +167,7 @@ function setupEventListeners() {
   // Add Alarm Row
   document.getElementById('btnAddAlarm').addEventListener('click', () => {
     if (presets[currentPresetIndex].alarms.length >= 8) {
-      alert('Maximum of 8 alarms per profile allowed.');
+      notify.warn('Maximum of 8 alarms per profile allowed.');
       return;
     }
     presets[currentPresetIndex].alarms.push({
@@ -183,9 +185,9 @@ function setupEventListeners() {
     const index = currentPresetIndex;
     try {
       await savePresetToDevice(index);
-      alert(`Profile ${index + 1} "${presets[index].name}" saved to device!`);
+      notify.ok(`Profile ${index + 1} "${presets[index].name}" saved to device!`);
     } catch (e) {
-      alert('Failed to save profile: ' + e.message);
+      notify.error('Failed to save profile: ' + e.message);
     }
   });
 
@@ -208,9 +210,9 @@ function setupEventListeners() {
       await waitForActivePreset(index);
       deviceSettings.activePresetIndex = index;
       saveSettingsToStorage();
-      alert(`The device confirmed profile ${index + 1} "${presets[index].name}" as active.`);
+      notify.ok(`The device confirmed profile ${index + 1} "${presets[index].name}" as active.`);
     } catch (e) {
-      alert('Failed to activate profile: ' + e.message);
+      notify.error('Failed to activate profile: ' + e.message);
     } finally {
       updatePresetPills();
     }
@@ -221,9 +223,9 @@ function setupEventListeners() {
 
   // Clear Dives Button
   document.getElementById('btnClearLogs').addEventListener('click', async () => {
-    if (!confirm('Are you sure you want to delete all stored dive logs from the device?')) return;
+    if (!await askConfirm('Delete all dive logs from the device? This cannot be undone.', 'Delete logs', true)) return;
     if (!ble.isConnected) {
-      alert('Connect to device first.');
+      notify.warn('Connect to device first.');
       return;
     }
     try {
@@ -232,9 +234,9 @@ function setupEventListeners() {
       localStorage.removeItem('dive_alarm_logs');
       renderLogList();
       chart.setData(null);
-      alert('All dive logs deleted from device.');
+      notify.ok('All dive logs deleted from device.');
     } catch (e) {
-      alert('Failed to clear logs: ' + e.message);
+      notify.error('Failed to clear logs: ' + e.message);
     }
   });
 
@@ -256,7 +258,7 @@ function setupEventListeners() {
     saveSettingsToStorage();
 
     if (!ble.isConnected) {
-      alert('Settings saved in the app. They will be uploaded when you connect.');
+      notify.ok('Settings saved in the app. They will be uploaded when you connect.');
       return;
     }
     await uploadSettings('Device settings updated!');
@@ -302,14 +304,14 @@ function setupEventListeners() {
   btnStartOta.addEventListener('click', async () => {
     if (!otaFirmwareBytes) return;
     if (!ble.isConnected) {
-      alert('Connect to the device first to flash firmware.');
+      notify.warn('Connect to the device first to flash firmware.');
       return;
     }
     if (lastBatteryMv > 0 && lastBatteryMv < 3700) {
-      alert(`Battery too low for OTA (${(lastBatteryMv / 1000).toFixed(2)} V). Charge above 3.70 V first.`);
+      notify.warn(`Battery too low for OTA (${(lastBatteryMv / 1000).toFixed(2)} V). Charge above 3.70 V first.`);
       return;
     }
-    if (!confirm('Start wireless firmware update? Keep the device close until it reboots.')) {
+    if (!await askConfirm('Start the wireless firmware update? Keep the device close until it restarts.', 'Start update')) {
       return;
     }
 
@@ -328,11 +330,11 @@ function setupEventListeners() {
       });
       otaInner.style.width = '100%';
       otaStatusText.innerText = 'Update complete! Device is rebooting into the new firmware.';
-      alert('Firmware update succeeded! The device is rebooting.');
+      notify.ok('Firmware update succeeded! The device is rebooting.');
     } catch (err) {
       console.error('OTA failed:', err);
       otaStatusText.innerText = `OTA failed: ${err.message}`;
-      alert('OTA update failed: ' + err.message);
+      notify.error('OTA update failed: ' + err.message);
     } finally {
       btnStartOta.disabled = !otaFirmwareBytes;
       otaFileInput.disabled = false;
@@ -402,6 +404,7 @@ function handleDisconnect() {
   updateBatteryUI(0, 0);
   document.getElementById('statusState').innerText = '--';
   document.getElementById('statusBaseline').innerText = '--';
+  document.getElementById('statusFirmware').innerText = '--';
   deviceActiveIndex = null;
   devicePresets = null;
   updatePresetPills();
@@ -483,9 +486,9 @@ async function uploadSettings(successMessage) {
     await ble.writeSettings(deviceSettings);
     deviceSettings.dirty = false;
     saveSettingsToStorage();
-    alert(successMessage);
+    notify.ok(successMessage);
   } catch (e) {
-    alert('Failed to update settings: ' + e.message);
+    notify.error('Failed to update settings: ' + e.message);
   }
 }
 
@@ -600,7 +603,7 @@ function renderAlarmTable() {
 
 async function syncDives() {
   if (!ble.isConnected) {
-    alert('Connect to device first.');
+    notify.warn('Connect to device first.');
     return;
   }
 
@@ -612,7 +615,7 @@ async function syncDives() {
   try {
     const count = await ble.getDiveCount();
     if (count === 0) {
-      alert('No stored dives found on device.');
+      notify.warn('No stored dives found on device.');
       pBar.style.display = 'none';
       return;
     }
@@ -636,10 +639,10 @@ async function syncDives() {
       saveDivesToStorage();
       selectDive(0);
     }
-    alert(`Successfully synced ${currentDives.length} dives!`);
+    notify.ok(`Successfully synced ${currentDives.length} dives!`);
   } catch (err) {
     console.error('Dive sync error:', err);
-    alert('Failed to sync dives: ' + err.message);
+    notify.error('Failed to sync dives: ' + err.message);
   } finally {
     pBar.style.display = 'none';
   }
@@ -752,7 +755,7 @@ function selectDive(index) {
 
 function exportActiveDiveCsv() {
   if (!activeDive) {
-    alert('Select a dive first to export.');
+    notify.warn('Select a dive first to export.');
     return;
   }
   let csv = 'ms_offset,depth_meters,temperature_celsius\n';
@@ -764,7 +767,7 @@ function exportActiveDiveCsv() {
 
 function exportActiveDiveJson() {
   if (!activeDive) {
-    alert('Select a dive first to export.');
+    notify.warn('Select a dive first to export.');
     return;
   }
   const jsonStr = JSON.stringify(activeDive, null, 2);
